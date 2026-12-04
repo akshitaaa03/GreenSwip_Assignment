@@ -145,3 +145,34 @@ The mock server validates action-level behavior and visualization rather than ac
 AI-generated suggestions were evaluated through runtime execution, terminal monitoring and RViz2 visualization rather than accepted without verification.
 
 The main functional tests succeeded. Unverified behavior and implementation limitations have been explicitly documented to distinguish observed results from expected behavior.
+## Official Mock Nav2 Server Debugging
+
+Date: December 4, 2026
+
+### Issue
+The newly supplied official server failed to cancel
+an active navigation mission.
+
+### AI-assisted Diagnosis
+AI identified a potential blocking execution issue
+caused by time.sleep() and the single-threaded executor.
+
+### Before Fix
+- Pause command received successfully.
+- Mission continued for approximately 5.94 seconds.
+- Mission completed instead of being cancelled.
+
+### Fix
+- Added MultiThreadedExecutor with four threads.
+- Added ReentrantCallbackGroup to the ActionServer.
+
+### After Fix
+Pause received: 1796378882.496846759
+Cancellation confirmed: 1796378882.670945333
+
+Measured cancellation latency: 174.1 ms.
+
+### Verification
+Mission cancelled successfully.
+The result confirms simulated action cancellation,
+not physical robot braking performance.

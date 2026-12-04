@@ -158,3 +158,26 @@ The watchdog threshold is implemented, but an independent blocked-camera timing 
 ## AI-Assisted Development
 
 ChatGPT was used for implementation assistance, debugging and technical explanations. Runtime observations, debugging decisions and limitations are documented in DEBUG_LOG.md.
+## Updated Official Nav2 Mock Server
+
+The official mock server supplied on December 4
+was integrated into the project.
+
+A blocking cancellation issue was resolved using
+MultiThreadedExecutor and ReentrantCallbackGroup.
+
+### Verified Results
+- Three-waypoint mission: Successful
+- Pause-to-cancellation confirmation: 174.1 ms
+- YAML planner, controller and footprint: Verified
+
+### RViz Configuration
+Fixed Frame: map
+
+Add the following displays:
+- Polygon: /local_costmap/published_footprint
+- MarkerArray: /nav2_visual_markers
+- Pose: /simulated_nav_pose
+
+The mock server simulates navigation and does not
+execute the actual Nav2 planning algorithms.
