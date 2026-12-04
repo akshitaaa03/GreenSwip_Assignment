@@ -1,221 +1,116 @@
 #!/usr/bin/env python3
-
-import math
 import time
+import ast
+import yaml
 import rclpy
-
 from rclpy.node import Node
-from rclpy.action import ActionServer, CancelResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
-
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from nav2_msgs.action import FollowWaypoints
-from geometry_msgs.msg import TransformStamped, Point
-from visualization_msgs.msg import Marker
-from tf2_ros import TransformBroadcaster
+from geometry_msgs.msg import PolygonStamped, Point32, PoseStamped
+from visualization_msgs.msg import Marker, MarkerArray
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.callback_groups import ReentrantCallbackGroup
 
 
 class MockNav2Server(Node):
-
     def __init__(self):
         super().__init__('mock_nav2_server')
+        self.declare_parameter('params_file', 'nav2_params_snippet.yaml')
+        params_path = self.get_parameter('params_file').value
 
-        self.x = 0.0
-        self.y = 0.0
-        self.yaw = 0.0
-        self.speed = 0.4
+        with open(params_path, 'r') as f:
+            self.cfg = yaml.safe_load(f)
 
-        self.group = ReentrantCallbackGroup()
+        self.planner = self.cfg['planner_server']['ros__parameters']['GridBased'].get('plugin', 'UNKNOWN')
+        self.controller = self.cfg['controller_server']['ros__parameters']['FollowPath'].get('plugin', 'UNKNOWN')
+        self.footprint_raw = self.cfg['local_costmap']['local_costmap']['ros__parameters'].get('footprint', None)
 
-        self.tf = TransformBroadcaster(self)
+        self.get_logger().info(f'Active Planner: {self.planner}')
+        self.get_logger().info(f'Active Controller: {self.controller}')
+        self.get_logger().info(f'Active Footprint: {self.footprint_raw}')
 
-        self.marker_pub = self.create_publisher(
-            Marker, '/robot_footprint', 10
-        )
+        self.fp_pub = self.create_publisher(PolygonStamped, '/local_costmap/published_footprint', 10)
+        self.marker_pub = self.create_publisher(MarkerArray, '/nav2_visual_markers', 10)
+        self.pose_pub = self.create_publisher(PoseStamped, '/simulated_nav_pose', 10)
 
-        self.goal_pub = self.create_publisher(
-            Marker, '/mission_waypoints', 10
-        )
-
-        self.server = ActionServer(
+        self._action_server = ActionServer(
             self,
             FollowWaypoints,
             'follow_waypoints',
-            execute_callback=self.execute,
-            cancel_callback=self.cancel,
-            callback_group=self.group
+            execute_callback=self.execute_callback,
+            goal_callback=self.goal_callback,
+            cancel_callback=self.cancel_callback,
+            callback_group=ReentrantCallbackGroup()
         )
+        self.timer = self.create_timer(0.2, self.publish_footprint)
+        self.rx, self.ry = 0.0, 0.0
 
-        self.timer = self.create_timer(
-            0.05, self.publish_robot,
-            callback_group=self.group
-        )
+    def publish_footprint(self):
+        poly = PolygonStamped()
+        poly.header.frame_id = 'map'
+        poly.header.stamp = self.get_clock().now().to_msg()
+        if self.footprint_raw:
+            pts = ast.literal_eval(str(self.footprint_raw))
+            for x, y in pts:
+                p = Point32()
+                p.x = float(x) + self.rx
+                p.y = float(y) + self.ry
+                poly.polygon.points.append(p)
+        self.fp_pub.publish(poly)
 
-        self.get_logger().info(
-            'Mock Nav2 server ready'
-        )
+    def goal_callback(self, goal_request):
+        self.get_logger().info(f'Accepted {len(goal_request.poses)} waypoints.')
+        return GoalResponse.ACCEPT
 
-    def cancel(self, goal_handle):
-        self.get_logger().warn(
-            'Navigation cancellation accepted'
-        )
+    def cancel_callback(self, goal_handle):
+        self.get_logger().warn('GOAL CANCELED — RECOVERY TRIGGERED!')
         return CancelResponse.ACCEPT
 
-    def publish_robot(self):
-
-        t = TransformStamped()
-        t.header.stamp = self.get_clock().now().to_msg()
-        t.header.frame_id = 'map'
-        t.child_frame_id = 'base_footprint'
-
-        t.transform.translation.x = self.x
-        t.transform.translation.y = self.y
-
-        t.transform.rotation.z = math.sin(self.yaw / 2)
-        t.transform.rotation.w = math.cos(self.yaw / 2)
-
-        self.tf.sendTransform(t)
-
-        marker = Marker()
-        marker.header.frame_id = 'base_footprint'
-        marker.header.stamp = t.header.stamp
-
-        marker.ns = 'vehicle'
-        marker.id = 0
-        marker.type = Marker.CUBE
-        marker.action = Marker.ADD
-
-        marker.pose.position.z = 0.1
-        marker.pose.orientation.w = 1.0
-
-        marker.scale.x = 0.8
-        marker.scale.y = 0.6
-        marker.scale.z = 0.2
-
-        marker.color.r = 0.1
-        marker.color.g = 0.9
-        marker.color.b = 0.3
-        marker.color.a = 1.0
-
-        self.marker_pub.publish(marker)
-
-    def publish_waypoints(self, poses):
-
-        marker = Marker()
-        marker.header.frame_id = 'map'
-        marker.header.stamp = (
-            self.get_clock().now().to_msg()
-        )
-
-        marker.ns = 'waypoints'
-        marker.id = 1
-        marker.type = Marker.SPHERE_LIST
-        marker.action = Marker.ADD
-        marker.pose.orientation.w = 1.0
-
-        marker.scale.x = 0.2
-        marker.scale.y = 0.2
-        marker.scale.z = 0.2
-
-        marker.color.r = 1.0
-        marker.color.g = 0.2
-        marker.color.a = 1.0
-
-        for pose in poses:
-            point = Point()
-            point.x = pose.pose.position.x
-            point.y = pose.pose.position.y
-            point.z = 0.1
-            marker.points.append(point)
-
-        self.goal_pub.publish(marker)
-
-    def execute(self, goal_handle):
-
+    async def execute_callback(self, goal_handle):
         poses = goal_handle.request.poses
-        result = FollowWaypoints.Result()
+        markers = MarkerArray()
+        for i, ps in enumerate(poses):
+            m = Marker()
+            m.header.frame_id = 'map'
+            m.id = i
+            m.type = Marker.SPHERE
+            m.scale.x = m.scale.y = m.scale.z = 0.25
+            m.color.a = 1.0
+            m.color.g = 1.0
+            m.pose = ps.pose
+            markers.markers.append(m)
+        self.marker_pub.publish(markers)
 
-        self.publish_waypoints(poses)
-
-        for index, pose in enumerate(poses):
-
-            gx = pose.pose.position.x
-            gy = pose.pose.position.y
-
-            self.get_logger().info(
-                f'Moving towards waypoint {index + 1}'
-            )
-
-            while rclpy.ok():
-
+        for idx, target in enumerate(poses):
+            tx, ty = target.pose.position.x, target.pose.position.y
+            for _ in range(25):
                 if goal_handle.is_cancel_requested:
                     goal_handle.canceled()
-
-                    self.get_logger().warn(
-                        'Mission aborted: Robot stopped'
-                    )
-
-                    return result
-
-                dx = gx - self.x
-                dy = gy - self.y
-                distance = math.hypot(dx, dy)
-
-                if distance < 0.03:
-                    break
-
-                self.yaw = math.atan2(dy, dx)
-
-                step = min(
-                    self.speed * 0.05, distance
-                )
-
-                self.x += step * math.cos(self.yaw)
-                self.y += step * math.sin(self.yaw)
-
-                feedback = FollowWaypoints.Feedback()
-                feedback.current_waypoint = index
-
-                goal_handle.publish_feedback(feedback)
-
-                time.sleep(0.05)
-
-            if not rclpy.ok():
-                goal_handle.abort()
-                return result
-
-            self.get_logger().info(
-                f'Waypoint {index + 1} reached'
-            )
+                    return FollowWaypoints.Result()
+                self.rx += (tx - self.rx) * 0.15
+                self.ry += (ty - self.ry) * 0.15
+                pose_msg = PoseStamped()
+                pose_msg.header.frame_id = 'map'
+                pose_msg.header.stamp = self.get_clock().now().to_msg()
+                pose_msg.pose.position.x = self.rx
+                pose_msg.pose.position.y = self.ry
+                self.pose_pub.publish(pose_msg)
+                time.sleep(0.1)
+            self.get_logger().info(f'Reached waypoint {idx + 1}')
 
         goal_handle.succeed()
-
-        self.get_logger().info(
-            'All three waypoints reached'
-        )
-
-        return result
+        return FollowWaypoints.Result()
 
 
 def main():
     rclpy.init()
-
     node = MockNav2Server()
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
-
-    try:
-        executor.spin()
-
-    except KeyboardInterrupt:
-        pass
-
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-
-        if rclpy.ok():
-            rclpy.shutdown()
+    executor.spin()
+    executor.shutdown()
+    node.destroy_node()
+    rclpy.shutdown()
 
 
 if __name__ == '__main__':
